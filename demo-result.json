@@ -1,0 +1,39 @@
+{
+  "contract": "0xb21a8D4e3b1614293897fC37f06d5A6b41c4ea59",
+  "deployTx": "0x276cb34611bee26775cfe493c0ecab2928ed95c67776f651c8035930b72109bc",
+  "network": "GenLayer Studio (61999)",
+  "buyer": "0xde3199002c744F17a5e045775430a8C5B94a445F",
+  "seller": "0x2e34aD8efA940eA8c0857033eDAA0a4471a542C0",
+  "cases": [
+    {
+      "id": "deal-honest-1",
+      "kind": "honest",
+      "routeId": "01a2750c-fcca-70ce-ac50-2b75d98a1694",
+      "toAmount": "99734735",
+      "toAmountMin": "99734735",
+      "delivered": "99734735",
+      "createTx": "0x19cd6e14b586626a7b8a6db025f517b19ef1d9d0414122e18f8f45e49739a795",
+      "evidenceTx": "0x77578462f7f44480de4d4e082fac76f190b7b0eccb63e61958e6b2fe1e32ed18",
+      "adjudicateTx": "0xfcc285e4d06789957ce6ccc3596621340da735cbf63d7b60e243bf308e7de809",
+      "settleTx": "0xa3d56bb632fb3820c89db92d6585bb3538520eb5700294a9af4ec83412416c23",
+      "verdict": "RELEASE",
+      "status": "RELEASED",
+      "reasoning": "All criteria pass: route matches (same from_chain, to_chain, from_token, to_token, route_id, and route_sha256); evidence is internally coherent with a plausible delivered amount and a consistent executor note; and the delivered amount of 99734735 satisfies the minimum of 99734735."
+    },
+    {
+      "id": "deal-short-1",
+      "kind": "short",
+      "routeId": "01a27515-726f-7cde-b41f-35f60a919cd4",
+      "toAmount": "99734740",
+      "toAmountMin": "99734740",
+      "delivered": "94748003",
+      "createTx": "0x8f2bf74e7c4530fab34eaac6d13162406ab28ca8506655c0d20ffd0d34d436ec",
+      "evidenceTx": "0x69d0c5786b9de49451d395320eef9d8014d2b2e69218b192b6d1cdeb281ee57f",
+      "adjudicateTx": "0x11d14c59921baa4dde629492fe5ea444737da67ab3b81a5addc19b1e7aefa808",
+      "settleTx": "0xc753fc02707918d899b8178e52c9341fd2dfad8a59f4f330895c7fc303e7ce19",
+      "verdict": "REFUND",
+      "status": "REFUNDED",
+      "reasoning": "The evidence matches the specified route and is internally coherent: a route ID is present, and the partial-fill note agrees with the reported delivery. However, the delivered amount of 94748003 is below the required minimum of 99734740, so the minimum-delivery criterion fails."
+    }
+  ]
+}

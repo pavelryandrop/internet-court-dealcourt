@@ -1,0 +1,17 @@
+{
+  "name": "internet-court-dealcourt",
+  "version": "1.0.0",
+  "description": "Internet Court agent deal demo: LI.FI execution evidence judged by a GenLayer Intelligent Contract",
+  "main": "index.js",
+  "scripts": {
+    "demo": "node scripts/demo.mjs --case=both"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "genlayer-js": "^2.2.1",
+    "viem": "^2.58.13"
+  },
+  "type": "module"
+}

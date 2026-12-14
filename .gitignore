@@ -1,0 +1,12 @@
+node_modules/
+demo-state.json
+*.log
+video/*.html
+video/*.png
+video/frames/
+video/check-*.png
+scripts/test_nondet.mjs
+scripts/test_nondet2.mjs
+scripts/resume.mjs
+scripts/resume2.mjs
+scripts/finish.mjs
