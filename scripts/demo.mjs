@@ -2,16 +2,30 @@
 // judged by a GenLayer Intelligent Contract on Studio Next (61997).
 //
 // Flow per case:
-//   1. Fetch a live LI.FI cross-chain route (Ethereum USDC -> Arbitrum USDC).
-//   2. Buyer escrows GEN test tokens in DealCourt with terms derived from
-//      the route (min delivered = route toAmountMin, judge = GenLayer).
-//   3. Seller submits execution evidence (route id + delivered amount).
-//   4. Anyone calls adjudicate(). GenLayer validators judge evidence vs
-//      terms. RELEASE pays the seller, REFUND returns escrow to buyer.
+//   1. Buyer escrows GEN test tokens in DealCourt with terms: chains,
+//      tokens, minimum delivered amount, and the receiver address.
+//   2. Seller submits execution evidence: the source chain transaction
+//      hash of the LI.FI transfer, route id, and claimed delivered
+//      amount. A quote is not delivery.
+//   3. Anyone calls adjudicate(). Validators fetch the LI.FI transfer
+//      status for the submitted hash and verify deterministically that
+//      the transfer executed (DONE COMPLETED, hash bound, chains and
+//      tokens match, receiver matches, actual receiving amount meets
+//      the minimum) before any LLM judgment. RELEASE pays the seller,
+//      REFUND returns escrow to buyer.
 //
-// Usage: node scripts/demo.mjs [--case honest|short|both]
+// Cases:
+//   executed     real completed LI.FI transfer -> RELEASE
+//   quote-attack fresh LI.FI quote submitted as if delivered, with a
+//                transaction hash that never executed -> REFUND
+//   short        real transfer, minimum set above the actual
+//                receiving amount -> REFUND
+//
+// Usage: node scripts/demo.mjs [--case executed|quote-attack|short|both|all]
 // Keys: BUYER_KEY / SELLER_KEY env vars, or generated + funded via the
-// Studio simulator faucet (sim_fundAccount). Test tokens only.
+// Studio simulator faucet (sim_fundAccount). Test tokens only. The
+// executed case reads a real mainnet LI.FI transfer status; no mainnet
+// funds move. Override its hash with LIFI_EXECUTED_TX_HASH.
 
 import { createClient, createAccount, generatePrivateKey } from "genlayer-js";
 import { studionet } from "genlayer-js/chains";
@@ -67,6 +81,25 @@ async function fetchLifiRoute(fromAmount) {
   const data = await res.json();
   if (!data.routes?.length) throw new Error(`LI.FI returned no routes: ${JSON.stringify(data).slice(0, 300)}`);
   return data.routes[0];
+}
+
+// A real completed LI.FI transfer (USDC Ethereum -> Arbitrum, DONE
+// COMPLETED, receiving 257437334). Read only: the demo never moves
+// mainnet funds, it only asks LI.FI whether this transfer executed.
+const EXECUTED_TX =
+  process.env.LIFI_EXECUTED_TX_HASH ||
+  "0xbf7d190d7a65cc359a58725216b2754a75e419f14f871edef5ba0fe4f9d4cd72";
+const FAKE_TX = "0x1111111111111111111111111111111111111111111111111111111111111111";
+
+async function fetchLifiStatus(txHash) {
+  const res = await fetch(
+    `https://li.quest/v1/status?txHash=${txHash}&fromChain=1&toChain=42161`,
+  );
+  const data = await res.json();
+  if (data.status !== "DONE" || data.substatus !== "COMPLETED") {
+    throw new Error(`LI.FI status for ${txHash} is ${data.status}/${data.substatus}, expected DONE/COMPLETED`);
+  }
+  return data;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -158,35 +191,94 @@ async function main() {
   log("deploy", `DealCourt at ${contract}`);
 
   const results = { contract, deployTx: deployHash, cases: [] };
-  const cases =
-    mode === "honest"
-      ? [{ id: "deal-honest-1", kind: "honest" }]
-      : mode === "short"
-        ? [{ id: "deal-short-1", kind: "short" }]
-        : [
-            { id: "deal-honest-1", kind: "honest" },
-            { id: "deal-short-1", kind: "short" },
-          ];
+  const caseSets = {
+    executed: [{ id: "deal-executed-1", kind: "executed" }],
+    "quote-attack": [{ id: "deal-quote-attack-1", kind: "quote-attack" }],
+    short: [{ id: "deal-short-1", kind: "short" }],
+    both: [
+      { id: "deal-executed-1", kind: "executed" },
+      { id: "deal-quote-attack-1", kind: "quote-attack" },
+    ],
+    all: [
+      { id: "deal-executed-1", kind: "executed" },
+      { id: "deal-quote-attack-1", kind: "quote-attack" },
+      { id: "deal-short-1", kind: "short" },
+    ],
+  };
+  const cases = caseSets[mode] ?? caseSets.both;
 
   for (const c of cases) {
-    log(c.id, "fetching live LI.FI route ETH USDC -> ARB USDC, 100 USDC");
-    const route = await fetchLifiRoute(100_000_000);
-    const routeHash = createHash("sha256").update(JSON.stringify(route)).digest("hex");
-    log(c.id, `route ${route.id} toAmount=${route.toAmount} toAmountMin=${route.toAmountMin} sha256=${routeHash.slice(0, 16)}...`);
-
-    const terms = {
-      service: "Execute cross-chain USDC transfer Ethereum to Arbitrum via LI.FI route",
-      partner: "LI.FI",
-      judge: "GenLayer Intelligent Contract (Internet Court adjudication agreed upfront)",
-      from_chain: 1,
-      to_chain: 42161,
-      from_token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-      to_token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
-      from_amount: route.fromAmount,
-      min_delivered_amount: route.toAmountMin,
-      route_id: route.id,
-      route_sha256: routeHash,
-    };
+    let terms, evidence, expect;
+    if (c.kind === "quote-attack") {
+      log(c.id, "fetching live LI.FI route ETH USDC -> ARB USDC, 100 USDC");
+      const route = await fetchLifiRoute(100_000_000);
+      const routeHash = createHash("sha256").update(JSON.stringify(route)).digest("hex");
+      log(c.id, `route ${route.id} toAmount=${route.toAmount} toAmountMin=${route.toAmountMin}`);
+      terms = {
+        service: "Execute cross-chain USDC transfer Ethereum to Arbitrum via LI.FI route",
+        partner: "LI.FI",
+        judge: "GenLayer Intelligent Contract (Internet Court adjudication agreed upfront)",
+        from_chain: 1,
+        to_chain: 42161,
+        from_token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        to_token: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        from_amount: route.fromAmount,
+        min_delivered_amount: route.toAmountMin,
+        receiver: buyer.address,
+        route_id: route.id,
+        route_sha256: routeHash,
+      };
+      // The attack the Portal rejection named: submit the quoted
+      // amount as if delivered, with a hash that never executed.
+      evidence = {
+        route_id: route.id,
+        route_sha256: routeHash,
+        tx_hash: FAKE_TX,
+        from_chain: 1,
+        to_chain: 42161,
+        from_token: terms.from_token,
+        to_token: terms.to_token,
+        delivered_amount: route.toAmount,
+        executed_at: Math.floor(Date.now() / 1000),
+        executor_note: "Route executed in full, delivered amount equals route toAmount.",
+      };
+      expect = "REFUND";
+    } else {
+      log(c.id, `fetching LI.FI status for executed transfer ${EXECUTED_TX}`);
+      const status = await fetchLifiStatus(EXECUTED_TX);
+      const actual = status.receiving.amount;
+      const quotedMin = status.quote?.estimate?.toAmountMin ?? actual;
+      log(c.id, `status DONE COMPLETED actual=${actual} quotedMin=${quotedMin} receiver=${status.toAddress}`);
+      terms = {
+        service: "Execute cross-chain USDC transfer Ethereum to Arbitrum via LI.FI route",
+        partner: "LI.FI",
+        judge: "GenLayer Intelligent Contract (Internet Court adjudication agreed upfront)",
+        from_chain: status.sending.token.chainId,
+        to_chain: status.receiving.token.chainId,
+        from_token: status.sending.token.address,
+        to_token: status.receiving.token.address,
+        from_amount: status.sending.amount,
+        min_delivered_amount:
+          c.kind === "short" ? String((BigInt(actual) * 105n) / 100n) : quotedMin,
+        receiver: status.toAddress,
+        route_id: status.quote?.stepId ?? "lifi-executed-transfer",
+      };
+      evidence = {
+        route_id: terms.route_id,
+        tx_hash: status.sending.txHash,
+        from_chain: terms.from_chain,
+        to_chain: terms.to_chain,
+        from_token: terms.from_token,
+        to_token: terms.to_token,
+        delivered_amount: actual,
+        executed_at: Math.floor(Date.now() / 1000),
+        executor_note:
+          c.kind === "short"
+            ? "Transfer executed, delivered amount is below the agreed minimum."
+            : "Transfer executed and completed on Arbitrum, see tx hash and LI.FI status.",
+      };
+      expect = c.kind === "short" ? "REFUND" : "RELEASE";
+    }
 
     const createHash_ = await withFees(buyerClient, (a) => buyerClient.writeContract(a), {
       address: contract,
@@ -195,26 +287,7 @@ async function main() {
       value: ESCROW,
     });
     await waitFinal(buyerClient, createHash_, `${c.id} escrow`);
-    log(c.id, `buyer escrowed 5 GEN, terms min_delivered=${terms.min_delivered_amount}`);
-
-    const delivered =
-      c.kind === "honest"
-        ? route.toAmount
-        : String((BigInt(route.toAmountMin) * 95n) / 100n);
-    const evidence = {
-      route_id: route.id,
-      route_sha256: routeHash,
-      from_chain: 1,
-      to_chain: 42161,
-      from_token: terms.from_token,
-      to_token: terms.to_token,
-      delivered_amount: delivered,
-      executed_at: Math.floor(Date.now() / 1000),
-      executor_note:
-        c.kind === "honest"
-          ? "Route executed in full, delivered amount equals route toAmount."
-          : "Partial fill during bridge execution, delivered amount is below the quoted minimum.",
-    };
+    log(c.id, `buyer escrowed 5 GEN, terms min_delivered=${terms.min_delivered_amount} receiver=${terms.receiver}`);
 
     const evHash = await withFees(sellerClient, (a) => sellerClient.writeContract(a), {
       address: contract,
@@ -223,7 +296,7 @@ async function main() {
       value: 0n,
     });
     await waitFinal(sellerClient, evHash, `${c.id} evidence`);
-    log(c.id, `seller evidence delivered=${delivered}`);
+    log(c.id, `seller evidence tx_hash=${evidence.tx_hash} claimed=${evidence.delivered_amount}`);
 
     const adjHash = await withFees(buyerClient, (a) => buyerClient.writeContract(a), {
       address: contract,
@@ -238,8 +311,12 @@ async function main() {
       functionName: "get_deal",
       args: [c.id],
     });
-    log(c.id, `VERDICT ${judged.verdict} status=${judged.status}`);
+    log(c.id, `VERDICT ${judged.verdict} expected ${expect} status=${judged.status}`);
     log(c.id, `reasoning: ${judged.reasoning}`);
+    log(c.id, `execution: ${judged.execution_json}`);
+    if (judged.verdict !== expect) {
+      throw new Error(`${c.id} verdict ${judged.verdict} does not match expected ${expect}`);
+    }
 
     const settleHash = await withFees(buyerClient, (a) => buyerClient.writeContract(a), {
       address: contract,
@@ -258,10 +335,11 @@ async function main() {
     results.cases.push({
       id: c.id,
       kind: c.kind,
-      routeId: route.id,
-      toAmount: route.toAmount,
-      toAmountMin: route.toAmountMin,
-      delivered,
+      expectedVerdict: expect,
+      txHash: evidence.tx_hash,
+      minDelivered: terms.min_delivered_amount,
+      claimedDelivered: evidence.delivered_amount,
+      execution: JSON.parse(deal.execution_json || "{}"),
       createTx: createHash_,
       evidenceTx: evHash,
       adjudicateTx: adjHash,
